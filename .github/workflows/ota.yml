@@ -1,77 +1,17 @@
-name: OTA package
+name: OTA package checks
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
-permissions: {}
-concurrency:
-  group: private-ota
-  cancel-in-progress: false
+permissions:
+  contents: read
 jobs:
-  package:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Retrieve build inputs
-        id: source
-        shell: bash
-        env:
-          SOURCE_REPOSITORY: ${{ secrets.SOURCE_REPOSITORY }}
-          SOURCE_REF: ${{ secrets.SOURCE_REF }}
-          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
-        run: |
-          set -euo pipefail
-          test -n "$SOURCE_REPOSITORY" && test -n "$SOURCE_REF" && test -n "$SOURCE_TOKEN" || { echo "Configure source credentials."; exit 1; }
-          src="$RUNNER_TEMP/build-input"
-          auth=$(printf 'x-access-token:%s' "$SOURCE_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          {
-            git -c "http.extraHeader=Authorization: Basic $auth" clone --quiet --depth=1 --filter=blob:none --no-checkout --single-branch --branch "$SOURCE_REF" "https://github.com/$SOURCE_REPOSITORY.git" "$src"
-            cd "$src"
-            printf '%s\n' /platformio.ini /partitions.csv /src/ /include/ /lib/ /tools/ /tests/ /assets/ | git -c "http.extraHeader=Authorization: Basic $auth" sparse-checkout set --no-cone --stdin
-            git -c "http.extraHeader=Authorization: Basic $auth" checkout --quiet --detach HEAD
-            git rev-parse HEAD > "$RUNNER_TEMP/source-sha"
-          } > "$RUNNER_TEMP/source.log" 2>&1 || { echo "Could not retrieve build inputs. Check repository access and branch secret."; exit 1; }
-          echo "::add-mask::$(cat "$RUNNER_TEMP/source-sha")"
-          rm -rf "$src/.git"
-          rm -f "$RUNNER_TEMP/source.log"
-          unset auth SOURCE_TOKEN
-      - name: Validate and compile
-        id: build
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/build-input"
-          mkdir -p "$RUNNER_TEMP/output"
-          bash tools/build-private-ota.sh "$RUNNER_TEMP/output" > "$RUNNER_TEMP/output/build.log" 2>&1 || { echo "Build failed. Details will be returned to the private repository."; exit 1; }
-      - name: Return package or diagnostic report
-        if: always() && steps.source.outcome == 'success' && steps.build.outcome != 'skipped'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
-          SOURCE_REPOSITORY: ${{ secrets.SOURCE_REPOSITORY }}
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-        run: |
-          set -euo pipefail
-          sha=$(cat "$RUNNER_TEMP/source-sha")
-          out="$RUNNER_TEMP/output"
-          if [[ "$BUILD_OUTCOME" == success ]]; then
-            shopt -s nullglob
-            files=("$out"/*-ota.zip)
-            [[ ${#files[@]} == 1 ]] || { echo "Expected one OTA ZIP."; exit 1; }
-            tag="ota-$sha"
-            title="Private OTA package"
-          else
-            files=("$out/build.log")
-            tag="build-log-$sha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-            title="Private build failure"
-          fi
-          {
-            gh release view "$tag" --repo "$SOURCE_REPOSITORY" >/dev/null 2>&1 ||
-              gh release create "$tag" --repo "$SOURCE_REPOSITORY" --target "$sha" --prerelease --title "$title" --notes "Build output for the exact tagged commit."
-            gh release upload "$tag" "${files[@]}" --repo "$SOURCE_REPOSITORY" --clobber
-          } > /dev/null 2>&1 || { echo "Could not return output. Check private repository Contents write permission."; exit 1; }
-          echo "Output returned to the private repository."
-      - name: Remove temporary build inputs
-        if: always()
-        shell: bash
-        run: rm -rf "$RUNNER_TEMP/build-input" "$RUNNER_TEMP/output" "$RUNNER_TEMP/source-sha" "$RUNNER_TEMP/source.log"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
